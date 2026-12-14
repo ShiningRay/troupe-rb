@@ -151,12 +151,16 @@ class PropsContractTest < Minitest::Test
         raise ArgumentError, "x 必须为正数" unless p["x"].to_f.positive?
       end
     end
-    store = Troupe::MemoryPropStore.new
+    store = Troupe::MemoryPropStore.new(ownership: true)
     store.create(NS, "valid", "v1", { "x" => -1 }, schema_version: 1)
     troupe = Troupe::Testing.rehearsal(actors: [actor], prop_store: store, namespace: NS)
     e = assert_raises(Troupe::ActivationError) { troupe.cast(actor, "v1").get }
     assert_match(/x 必须为正数/, e.message)
-    troupe.shutdown!
+    wait_until { troupe.stage_manager.cell_count.zero? }
+    rec = store.ownership_record(NS, "valid", "v1")
+    assert_operator rec[:lease_until], :<=, Troupe::Util.now_ms
+  ensure
+    troupe&.shutdown!
   end
 
   def test_pstore_durability_across_store_instances

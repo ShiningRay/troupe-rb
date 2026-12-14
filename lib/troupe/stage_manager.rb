@@ -1126,6 +1126,8 @@ module Troupe
       end
       cancel_cues
       @actor = nil
+      # 失效时只释放已取得的租约，不重试保存，也不重复调用 off_stage。
+      release_ownership_if_held
       @troupe.events.publish(:invalid, role_id: @role_id, stage_name: @stage_name)
     end
 
