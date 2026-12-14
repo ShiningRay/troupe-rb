@@ -38,6 +38,56 @@ class OwnershipTest < Minitest::Test
     assert_equal "B", store.ownership_record("ns", "C", "u")[:owner]
   end
 
+  def test_failed_activation_releases_ownership
+    actor = Class.new(Troupe::Actor) do
+      role_id "retry"
+
+      def on_stage
+        raise "boom" if fencing_token == 1
+      end
+
+      def epoch
+        fencing_token
+      end
+    end
+    store = Troupe::MemoryPropStore.new(ownership: true)
+    a = Troupe::Testing.rehearsal(actors: [actor], prop_store: store)
+    b = Troupe::Testing.rehearsal(actors: [actor], prop_store: store, ownership_acquire_timeout: "0.5s")
+    events = []
+    a.events.subscribe { |type, _| events << type }
+
+    assert_raises(Troupe::ActivationError) { a.cast(actor, "x").epoch }
+    # 调用方先收到异常，等调度线程完成失效处理再检查租约。
+    wait_until { a.stage_manager.cell_count.zero? }
+    assert_equal %i[activating invalid], events
+    rec = store.ownership_record(a.config.namespace, "retry", "x")
+    assert_operator rec[:lease_until], :<=, Troupe::Util.now_ms
+    assert_equal 2, b.cast(actor, "x").epoch
+  ensure
+    a&.shutdown!
+    b&.shutdown!
+  end
+
+  def test_drain_conflict_releases_ownership
+    store = Troupe::MemoryPropStore.new(ownership: true)
+    troupe = Troupe::Testing.rehearsal(actors: [CounterActor], prop_store: store)
+    assert_equal 0, troupe.cast(CounterActor, "x").value
+    ns = troupe.config.namespace
+    # 推进已提交版本，让下场保存触发 CAS 冲突。
+    stored = store.read(ns, "Counter", "x")
+    store.write(ns, "Counter", "x", stored.props, expected_revision: stored.revision,
+                schema_version: stored.schema_version, fencing_token: 1)
+    events = []
+    troupe.events.subscribe { |type, _| events << type }
+    troupe.drain_all(timeout: 5)
+
+    assert_equal [:invalid], events
+    assert_operator store.ownership_record(ns, "Counter", "x")[:lease_until], :<=, Troupe::Util.now_ms
+    assert_equal stored.revision + 1, store.read(ns, "Counter", "x").revision
+  ensure
+    troupe&.shutdown!
+  end
+
   def test_takeover_rejects_old_owner_writes_fencing
     store = Troupe::MemoryPropStore.new(ownership: true)
     troupe_a = Troupe::Testing.rehearsal(actors: [CounterActor], prop_store: store, ownership_acquire_timeout: "0.2s")
