@@ -71,6 +71,10 @@ module Troupe
       records = store.due(now, BATCH)
       records.each do |rec|
         next if rec.namespace != @troupe.config.namespace # 多 Troupe 共享存储时只管自己的命名空间
+        if store.shared_across_stages? && @troupe.transport
+          owner = @troupe.playbill.owner_address(rec.namespace, rec.role_id, rec.stage_name)
+          next if owner && owner != @troupe.advertise
+        end
         next if queue_full?(rec) # 有界背压：满则本轮不认领，租约到期重投
 
         version = store.claim(rec.id, owner: @troupe.owner_id, lease_until: now + @lease_ms)
