@@ -13,9 +13,13 @@ module Troupe
   #   `id IN (SELECT id … FOR UPDATE SKIP LOCKED)` 获取，多 Stage 同时扫描时
   #   被占行直接跳过不阻塞；
   # * 租约（lease_until）用**数据库服务器时钟**（now()），客户端时钟漂移不参与；
-  # * 调度先按环/目录归属过滤（scheduler 侧 namespace 过滤保留），重复投递由
-  #   幂等消费兜底（至少一次语义不变）。
+  # * due 返回到期候选；CueScheduler 在 claim 前按 namespace 和 Playbill 环归属过滤。
+  #   环视图不一致时仍由原子认领和租约裁决，投递保持至少一次语义。
   class PostgresCueStore < CueStore
+    def shared_across_stages?
+      true
+    end
+
     def self.open(url)
       require "pg"
       store = new(PG.connect(url))

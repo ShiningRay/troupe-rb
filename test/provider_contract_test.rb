@@ -248,6 +248,18 @@ module CueStoreContract
                                next_due: due_ms || (Troupe::Util.now_ms - 1000))
   end
 
+  # 只手动驱动 tick，不启动后台投递线程，避免 complete 与认领断言竞速。
+  def stages_for(rec)
+    config = Troupe::Config.resolve(namespace: NS, prop_store: :memory, cue_store: cues, transport: true)
+    a, b = Array.new(2) { Troupe::Troupe.new(config, []) }
+    a.roster.merge(b.roster.summary)
+    b.roster.merge(a.roster.summary)
+    key = [rec.namespace, rec.role_id, rec.stage_name]
+    owner = a.playbill.owner_address(*key)
+    assert_equal owner, b.playbill.owner_address(*key)
+    owner == a.advertise ? [a, b] : [b, a]
+  end
+
   def test_upsert_find_roundtrip
     cues.upsert(record("c1"))
     found = cues.find("c1")
@@ -307,6 +319,14 @@ class MemoryCueStoreContractTest < Minitest::Test
     rec = @cues.records.find { |r| r.id == id }
     rec.lease_until = Troupe::Util.now_ms - 1
   end
+
+  def test_local_store_still_claims_when_actor_moves_to_another_stage
+    rec = record("local")
+    _, peer = stages_for(rec)
+    cues.upsert(rec)
+    peer.cue_scheduler.tick
+    assert_equal peer.owner_id, cues.find(rec.id).owner, "本地存储仍须认领，再由路由转发"
+  end
 end
 
 class PostgresCueStoreContractTest < Minitest::Test
@@ -332,6 +352,27 @@ class PostgresCueStoreContractTest < Minitest::Test
     @cues.instance_variable_get(:@conn).exec_params(
       "UPDATE troupe_cues SET lease_until = to_timestamp(0) WHERE id = $1", [id]
     )
+  end
+
+  def test_only_ring_owner_claims_shared_reminder
+    rec = record("ring")
+    owner, peer = stages_for(rec)
+    cues.upsert(rec)
+
+    peer.cue_scheduler.tick
+    assert_equal "active", cues.find(rec.id).status, "非归属 Stage 先扫描也不应认领"
+    owner.cue_scheduler.tick
+    claimed = cues.find(rec.id)
+    assert_equal "running", claimed.status
+    assert_equal 1, claimed.status_version
+
+    # 租约到期不改变环归属；原 Stage 摘环后，下一轮由新归属 Stage 重投。
+    expire_cue_lease!(rec.id)
+    peer.cue_scheduler.tick
+    assert_equal 1, cues.find(rec.id).status_version
+    peer.roster.merge([{ "addr" => owner.advertise, "incarnation" => owner.roster.self_incarnation, "status" => "dead" }])
+    peer.cue_scheduler.tick
+    assert_equal 2, cues.find(rec.id).status_version
   end
 
   def test_db_clock_reclaim

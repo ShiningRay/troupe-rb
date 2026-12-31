@@ -40,6 +40,12 @@ module Troupe
   # 到期查询 / 原子 claim（租约）/ 完成确认（statusVersion CAS）/ 注销。
   # 投递语义：至少一次 + 业务幂等（不承诺恰好一次）。
   class CueStore
+    # 仅当环上其他 Stage 也能读到同一批提醒时，才可将认领留给归属 Stage。
+    # Memory / PStore 的本地提醒即使 Actor 已迁走，仍须由本机认领并转发。
+    def shared_across_stages?
+      false
+    end
+
     def upsert(_record)
       raise NotImplementedError
     end
